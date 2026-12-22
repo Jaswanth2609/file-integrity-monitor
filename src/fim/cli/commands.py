@@ -13,6 +13,7 @@ from typing import List, Optional
 
 from .menu import InteractiveMenu, Colors
 from ..api.server import run_server
+from .. import __version__
 from ..config import ConfigManager
 from ..core.baseline import BaselineManager
 from ..core.comparator import IntegrityComparator
@@ -33,7 +34,9 @@ def create_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--config", "-c", help="Path to custom configuration file (YAML/JSON)")
-    parser.add_argument("--version", "-v", action="version", version="FIM v2.3.2 (by Jaswanth)")
+    parser.add_argument(
+        "--version", "-v", action="version", version=f"FIM v{__version__} (by Jaswanth)"
+    )
 
     subparsers = parser.add_subparsers(dest="command", help="Available subcommands")
 
@@ -70,7 +73,7 @@ def create_parser() -> argparse.ArgumentParser:
         help="Hash algorithm",
     )
     p_base_create.add_argument(
-        "--sign-type", choices=["hmac", "ed25519"], default="hmac", help="Signature type"
+        "--sign-type", choices=["hmac", "ed25519"], default="ed25519", help="Signature type"
     )
     p_base_create.add_argument(
         "--sign-key", help="Path to Ed25519 private key for asymmetric baseline signing"

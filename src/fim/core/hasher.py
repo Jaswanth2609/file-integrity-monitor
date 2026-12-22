@@ -6,6 +6,7 @@ chunked streaming, parallel processing, and OS-level TOCTOU-safe file descriptor
 
 import hashlib
 import os
+import stat
 import warnings
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -74,6 +75,7 @@ class HashEngine:
         elif length == 64:
             return True, "sha256"
         elif length == 128:
+            # Both SHA-512 and BLAKE2b (default 64-byte digest) produce 128 hex characters
             return True, "sha512"
         return False, None
 
@@ -86,16 +88,21 @@ class HashEngine:
         """
         Calculates cryptographic hashes of a single file in memory-efficient chunks.
         Mitigates TOCTOU race conditions by:
-        1. Opening the file descriptor with O_NOFOLLOW (where supported).
-        2. Comparing open descriptor stat (fstat) against path stat (lstat).
-        3. Streaming chunks directly through the bound file descriptor (locking the inode).
-        4. Verifying st_ino and nanosecond-resolution timestamps (st_mtime_ns).
+        1. Avoiding pre-resolve() so symlinks are NOT followed before O_NOFOLLOW.
+        2. Opening the file descriptor with O_NOFOLLOW (where supported).
+        3. Comparing open descriptor stat (fstat) against path stat (lstat).
+        4. Streaming chunks directly through the bound file descriptor (locking the inode).
+        5. Verifying st_ino and nanosecond-resolution timestamps (st_mtime_ns).
         """
-        path = Path(file_path).resolve()
+        path = Path(file_path).expanduser()
 
-        if not path.exists():
+        try:
+            st_check = os.lstat(str(path))
+        except FileNotFoundError:
             raise FileNotFoundError_(f"File not found: {path}")
-        if not path.is_file():
+        if stat.S_ISLNK(st_check.st_mode):
+            raise FileNotFoundError_(f"Refusing to follow symlink during hashing: {path}")
+        if not stat.S_ISREG(st_check.st_mode):
             raise FileNotFoundError_(f"Path is not a regular file: {path}")
 
         algos = [a.lower() for a in (algorithms or [self.default_algo])]

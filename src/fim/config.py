@@ -1,6 +1,6 @@
 """
 Configuration Manager for File Integrity Monitor (FIM) v2.3.
-Handles secure loading, schema validation, environment variables, and OS keyring fallback.
+Handles secure loading, schema validation, environment variables, and file-backed secret persistence.
 """
 
 import os
@@ -20,7 +20,7 @@ except ImportError:
 from .errors import ConfigurationError
 
 DEFAULT_CONFIG: Dict[str, Any] = {
-    "version": "2.3.0",
+    "version": "2.3.4",
     "app": {
         "name": "File Integrity Monitor",
         "secret_key": "",  # Used for HMAC-SHA256 baseline signing if not in keyring/env
@@ -30,7 +30,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "auto_secure_permissions": True,
     },
     "signing": {
-        "type": "hmac",  # "hmac" or "ed25519"
+        "type": "ed25519",  # "ed25519" (recommended) or "hmac"
         "private_key_path": "~/.fim/fim_ed25519",
         "public_key_path": "~/.fim/fim_ed25519.pub",
     },
@@ -105,6 +105,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "host": "127.0.0.1",
         "port": 8000,
         "bearer_token": "",
+        "reviewer_identity": "api-reviewer",
         "allowed_origins": [
             "http://localhost:8000",
             "http://127.0.0.1:8000",
@@ -323,6 +324,11 @@ class ConfigManager:
             if key_file.exists():
                 stored = key_file.read_text(encoding="utf-8").strip()
                 if stored:
+                    ok, msg = validate_secret_entropy(stored, min_length=16, min_entropy=3.5)
+                    if not ok:
+                        raise ConfigurationError(
+                            f"Master key file '{key_file}' failed entropy/security validation: {msg}"
+                        )
                     return stored
 
             generated_key = secrets.token_hex(32)
@@ -330,10 +336,14 @@ class ConfigManager:
             key_file.write_text(generated_key, encoding="utf-8")
             self._set_file_0600(key_file)
             return generated_key
-        except Exception:
-            if not hasattr(self, "_ephemeral_key"):
-                self._ephemeral_key = secrets.token_hex(32)
-            return self._ephemeral_key
+        except ConfigurationError:
+            raise
+        except Exception as e:
+            raise ConfigurationError(
+                f"Failed to read or persist HMAC master key at '{key_file}': {e}. "
+                f"Refusing to fall back to an ephemeral key (which would cause false tamper alerts on restart). "
+                f"Fix permissions on '{key_file.parent}' or set 'FIM_SECRET_KEY' / 'app.secret_key'."
+            ) from e
 
     @property
     def chunk_size_bytes(self) -> int:

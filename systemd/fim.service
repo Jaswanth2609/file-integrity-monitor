@@ -5,13 +5,30 @@ After=network.target local-fs.target
 
 [Service]
 Type=simple
-User=root
+# Run as a dedicated unprivileged user with read-only traversal capability instead of root.
+# Create user first: sudo useradd -r -s /sbin/nologin -d /var/lib/fim -m fim
+User=fim
+Group=fim
+Environment=HOME=/var/lib/fim
+StateDirectory=fim
 WorkingDirectory=/opt/fim
 ExecStart=/usr/bin/python3 main.py watch --profile default
 Restart=on-failure
 RestartSec=5s
 
+# Minimal capability for reading monitored files without full root privileges
+AmbientCapabilities=CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+
 # Hardening measures
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ReadWritePaths=/var/lib/fim
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=true
 ProtectControlGroups=true
 ProtectKernelModules=true
 ProtectKernelTunables=true

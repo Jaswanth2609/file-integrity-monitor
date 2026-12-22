@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'">
+    <title>FIM v2.3 - Real-Time Security Dashboard</title>
+    <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+    <div class="app-layout">
+        <!-- Sidebar Navigation -->
+        <aside class="sidebar">
+            <div class="logo">
+                <span class="shield-icon">🛡️</span>
+                <h2>FIM <span>v2.3</span></h2>
+            </div>
+            <nav class="nav-menu">
+                <button class="nav-item active" id="nav-overview">📊 Overview</button>
+                <button class="nav-item" id="nav-baselines">📁 Baselines</button>
+                <button class="nav-item" id="nav-findings">⚠️ Findings</button>
+                <button class="nav-item" id="nav-audit">🔗 Audit Chain</button>
+            </nav>
+
+            <div class="sidebar-reports">
+                <div class="sidebar-section-title">Export Audit Reports</div>
+                <button id="link-download-html" class="btn btn-secondary btn-report">📥 Download HTML</button>
+                <button id="link-download-csv" class="btn btn-secondary btn-report">📥 Download CSV</button>
+                <button id="link-download-json" class="btn btn-secondary btn-report">📥 Download JSON</button>
+            </div>
+
+            <div class="sidebar-footer">
+                <div class="badge-status-online">● SYSTEM ONLINE</div>
+                <small id="last-updated">Updating...</small>
+            </div>
+        </aside>
+
+        <!-- Main Content Area -->
+        <main class="main-content">
+            <header class="top-bar">
+                <div>
+                    <h1 id="page-title">Security Overview</h1>
+                    <p class="subtitle">Real-time File Integrity Monitoring & Threat Intelligence</p>
+                </div>
+                <div class="actions">
+                    <button class="btn btn-secondary" id="btn-token">🔑 Auth Token</button>
+                    <button class="btn btn-secondary" id="btn-refresh">🔄 Refresh</button>
+                    <button class="btn btn-primary" id="btn-check">⚡ Run Integrity Check</button>
+                </div>
+            </header>
+
+            <!-- Metrics Cards -->
+            <section class="metrics-grid">
+                <div class="card metric-card">
+                    <div class="metric-header">
+                        <span>Active Baselines</span>
+                        <span class="metric-icon">📁</span>
+                    </div>
+                    <div class="metric-value" id="val-baselines">0</div>
+                    <div class="metric-footer">Cryptographically signed</div>
+                </div>
+
+                <div class="card metric-card">
+                    <div class="metric-header">
+                        <span>Critical Findings</span>
+                        <span class="metric-icon alert-crit">🚨</span>
+                    </div>
+                    <div class="metric-value text-crit" id="val-critical">0</div>
+                    <div class="metric-footer">Immediate action required</div>
+                </div>
+
+                <div class="card metric-card">
+                    <div class="metric-header">
+                        <span>Modified / Added</span>
+                        <span class="metric-icon alert-mod">⚠️</span>
+                    </div>
+                    <div class="metric-value text-warn" id="val-modified">0</div>
+                    <div class="metric-footer">Across monitored paths</div>
+                </div>
+
+                <div class="card metric-card">
+                    <div class="metric-header">
+                        <span>Audit Chain Status</span>
+                        <span class="metric-icon">🔗</span>
+                    </div>
+                    <div class="metric-value text-success" id="val-chain">VERIFIED</div>
+                    <div class="metric-footer">0 Tamper events detected</div>
+                </div>
+            </section>
+
+            <!-- Content Tab: Overview / Findings Table -->
+            <section class="card data-card" id="section-findings">
+                <div class="card-header">
+                    <h3>Recent Integrity Findings</h3>
+                    <div class="filter-group">
+                        <input type="text" id="filter-search" placeholder="Search path or hash...">
+                    </div>
+                </div>
+                <div class="table-responsive">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Severity</th>
+                                <th>Change Type</th>
+                                <th>File Path</th>
+                                <th>Description</th>
+                                <th>MITRE ATT&CK</th>
+                                <th>Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody id="findings-table-body">
+                            <tr>
+                                <td colspan="6" class="text-center py-4">Loading findings...</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+            <!-- Content Tab: Baselines Table -->
+            <section class="card data-card hidden" id="section-baselines">
+                <div class="card-header">
+                    <h3>Configured Baselines</h3>
+                </div>
+                <div class="table-responsive">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Profile Name</th>
+                                <th>Files Monitored</th>
+                                <th>Algorithm</th>
+                                <th>Monitored Paths</th>
+                                <th>Created</th>
+                            </tr>
+                        </thead>
+                        <tbody id="baselines-table-body">
+                            <tr>
+                                <td colspan="5" class="text-center py-4">Loading baselines...</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+            <!-- Content Tab: Audit Chain -->
+            <section class="card data-card hidden" id="section-audit">
+                <div class="card-header">
+                    <h3>Cryptographic Audit Chain (Immutable Ledger)</h3>
+                </div>
+                <div class="table-responsive">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>ID</th>
+                                <th>Event Type</th>
+                                <th>Timestamp</th>
+                                <th>Entry Hash</th>
+                            </tr>
+                        </thead>
+                        <tbody id="audit-table-body">
+                            <tr>
+                                <td colspan="4" class="text-center py-4">Loading audit chain...</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <script src="/dashboard.js"></script>
+</body>
+</html>

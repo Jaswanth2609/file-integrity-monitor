@@ -20,7 +20,6 @@ async function fetchJson(endpoint, options = {}) {
         const headers = options.headers || {};
         if (apiToken) {
             headers["Authorization"] = `Bearer ${apiToken}`;
-            headers["X-API-Key"] = apiToken;
         }
         options.headers = headers;
 
@@ -42,7 +41,6 @@ async function downloadReport(format) {
         const headers = {};
         if (apiToken) {
             headers["Authorization"] = `Bearer ${apiToken}`;
-            headers["X-API-Key"] = apiToken;
         }
         const resp = await fetch(`/api/reports/${format}`, { headers });
         if (resp.status === 401) {
@@ -71,7 +69,8 @@ async function downloadReport(format) {
 }
 
 function promptForToken() {
-    const entered = prompt("Enter FIM Dashboard API Token (Bearer Token):", apiToken || "");
+    // Do not pre-fill the current token in the prompt dialog to prevent shoulder-surfing
+    const entered = prompt("Enter FIM Dashboard API Token (Bearer Token):", "");
     if (entered !== null) {
         setApiToken(entered);
     }

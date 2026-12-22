@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "file-integrity-monitor"
-version = "2.3.2"
+dynamic = ["version"]
 description = "File Integrity Monitor (FIM) with baseline signing, audit chaining, and real-time monitoring"
 readme = "README.md"
 license = { text = "MIT" }
@@ -65,6 +65,12 @@ Issues = "https://github.com/Jaswanth2609/file-integrity-monitor/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+fim = ["web/*.html", "web/*.css", "web/*.js"]
+
+[tool.setuptools.dynamic]
+version = {attr = "fim.__version__"}
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

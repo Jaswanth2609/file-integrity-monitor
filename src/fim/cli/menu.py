@@ -160,8 +160,8 @@ class InteractiveMenu:
             algo = "sha256"
 
         sign_type = (
-            input("Choose signing method [hmac/ed25519] (default: hmac): ").strip().lower()
-            or "hmac"
+            input("Choose signing method [ed25519/hmac] (default: ed25519): ").strip().lower()
+            or "ed25519"
         )
         priv_key_path = None
         if sign_type == "ed25519":

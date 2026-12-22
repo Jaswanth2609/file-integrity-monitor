@@ -174,6 +174,9 @@ class DatabaseManager:
                 )
             """)
             conn.execute("CREATE INDEX IF NOT EXISTS idx_findings_run ON findings(run_id)")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_findings_accepted_at ON findings(accepted_at)"
+            )
 
             # Intel cache table
             conn.execute("""
@@ -224,11 +227,15 @@ class DatabaseManager:
 
     @property
     def audit(self) -> AuditChain:
-        """Returns dedicated AuditChain instance tied to audit.db."""
-        return AuditChain(
-            conn_or_path=self.audit_db_path,
-            external_anchor_path=getattr(self, "external_anchor_path", None),
-        )
+        """Returns cached dedicated AuditChain instance tied to audit.db (avoids FD leaks)."""
+        cached = getattr(self, "_audit_chain", None)
+        if cached is None:
+            cached = AuditChain(
+                conn_or_path=self.audit_db_path,
+                external_anchor_path=getattr(self, "external_anchor_path", None),
+            )
+            self._audit_chain = cached
+        return cached
 
     # ------------------ Key Registry Operations ------------------
 
@@ -554,15 +561,18 @@ class DatabaseManager:
 
     def cache_intel(
         self,
-        file_hash: str,
-        provider: str,
-        verdict: str,
-        detections: int,
-        total_engines: int,
-        raw_json: Dict[str, Any],
+        file_hash: Optional[str] = None,
+        provider: str = "",
+        verdict: str = "",
+        detections: int = 0,
+        total_engines: int = 0,
+        raw_json: Optional[Dict[str, Any]] = None,
         ttl_seconds: int = 86400,
+        hash_val: Optional[str] = None,
     ) -> None:
-        h = file_hash.lower()
+        target_hash = (file_hash or hash_val or "").strip().lower()
+        if not target_hash:
+            return
         with self.get_connection() as conn:
             conn.execute(
                 """
@@ -571,24 +581,29 @@ class DatabaseManager:
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
                 (
-                    h,
+                    target_hash,
                     provider,
                     verdict,
                     detections,
                     total_engines,
                     time.time(),
                     ttl_seconds,
-                    json.dumps(raw_json),
+                    json.dumps(raw_json or {}),
                 ),
             )
 
     def get_cached_intel(
-        self, file_hash: str, max_age_seconds: Optional[int] = None
+        self,
+        file_hash: Optional[str] = None,
+        max_age_seconds: Optional[int] = None,
+        hash_val: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
-        h = file_hash.lower()
+        target_hash = (file_hash or hash_val or "").strip().lower()
+        if not target_hash:
+            return None
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT * FROM intel_cache WHERE hash = ?", (h,))
+            cursor.execute("SELECT * FROM intel_cache WHERE hash = ?", (target_hash,))
             row = cursor.fetchone()
             if not row:
                 return None
@@ -615,8 +630,8 @@ class DatabaseManager:
         if not p.exists():
             return 0, 0
 
-        imported = 0
-        skipped = 0
+        now = time.time()
+        rows: List[Tuple[str, str, float]] = []
         with open(p, "r", encoding="utf-8", errors="ignore") as f:
             for line in f:
                 parts = line.strip().split()
@@ -624,19 +639,24 @@ class DatabaseManager:
                     continue
                 h = parts[0].strip().lower()
                 fname = parts[1].strip() if len(parts) > 1 else ""
-                with self.get_connection() as conn:
-                    try:
-                        conn.execute(
-                            """
-                            INSERT INTO known_hashes (hash, file_name, added_at)
-                            VALUES (?, ?, ?)
-                        """,
-                            (h, fname, time.time()),
-                        )
-                        imported += 1
-                    except sqlite3.IntegrityError:
-                        skipped += 1
+                rows.append((h, fname, now))
 
+        if not rows:
+            return 0, 0
+
+        with self.get_connection() as conn:
+            before = conn.execute("SELECT COUNT(*) FROM known_hashes").fetchone()[0]
+            conn.executemany(
+                """
+                INSERT OR IGNORE INTO known_hashes (hash, file_name, added_at)
+                VALUES (?, ?, ?)
+            """,
+                rows,
+            )
+            after = conn.execute("SELECT COUNT(*) FROM known_hashes").fetchone()[0]
+
+        imported = after - before
+        skipped = len(rows) - imported
         return imported, skipped
 
     def check_known_hash(self, file_hash: str) -> Optional[Dict[str, Any]]:

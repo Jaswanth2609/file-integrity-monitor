@@ -8,14 +8,19 @@ import http.server
 import json
 import logging
 import os
+import re
 import secrets
 import socketserver
 import stat
+import threading
 import time
+import uuid
+from collections import defaultdict
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse, parse_qs
 
+from .. import __version__
 from ..config import ConfigManager
 from ..core.baseline import BaselineManager
 from ..core.comparator import IntegrityComparator
@@ -24,11 +29,73 @@ from ..storage.db import DatabaseManager
 
 logger = logging.getLogger("fim.api")
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+MAX_LIST_LIMIT = 1000
+AUTH_FAILURE_LIMIT = 10
+AUTH_FAILURE_WINDOW_SECONDS = 60.0
+REPORT_CACHE_TTL_SECONDS = 10.0
+
+_auth_failures: Dict[str, List[float]] = defaultdict(list)
+_auth_lock = threading.Lock()
+_report_cache: Dict[str, Tuple[float, Any]] = {}
+_report_cache_lock = threading.Lock()
+
+
+def _is_auth_rate_limited(ip: str) -> bool:
+    """Returns True if client IP has exceeded failed auth attempts in the current window."""
+    now = time.time()
+    with _auth_lock:
+        recent = [t for t in _auth_failures.get(ip, []) if now - t < AUTH_FAILURE_WINDOW_SECONDS]
+        _auth_failures[ip] = recent
+        return len(recent) >= AUTH_FAILURE_LIMIT
+
+
+def _record_auth_failure(ip: str) -> None:
+    now = time.time()
+    with _auth_lock:
+        recent = [t for t in _auth_failures.get(ip, []) if now - t < AUTH_FAILURE_WINDOW_SECONDS]
+        recent.append(now)
+        _auth_failures[ip] = recent
+
+
+class BoundedThreadingTCPServer(socketserver.ThreadingTCPServer):
+    """Multi-threaded TCP server with a semaphore cap on concurrent client connections."""
+
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, server_address, RequestHandlerClass, max_connections: int = 64):
+        self._conn_semaphore = threading.BoundedSemaphore(max_connections)
+        super().__init__(server_address, RequestHandlerClass)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._conn_semaphore.release()
+
+    def process_request(self, request, client_address):
+        if not self._conn_semaphore.acquire(blocking=False):
+            try:
+                request.sendall(
+                    b"HTTP/1.1 503 Service Unavailable\r\n"
+                    b"Content-Type: application/json\r\n"
+                    b"Connection: close\r\n\r\n"
+                    b'{"error": "Server busy. Try again later."}'
+                )
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        t = threading.Thread(target=self.process_request_thread, args=(request, client_address))
+        t.daemon = self.daemon_threads
+        t.start()
 
 
 class FIMHttpHandler(http.server.SimpleHTTPRequestHandler):
     """Native standard library HTTP handler with REST API, Reports, and Dashboard routing."""
 
+    timeout = 15  # Prevent slowloris-style stalled connections
     config: ConfigManager
     db: DatabaseManager
     baseline_mgr: BaselineManager
@@ -96,8 +163,14 @@ class FIMHttpHandler(http.server.SimpleHTTPRequestHandler):
         """
         Validates authentication using HTTP headers only (Authorization: Bearer or X-API-Key).
         URL query parameter tokens are explicitly rejected to prevent leakage in server access logs and Referer headers.
+        Includes sliding-window rate limiting on repeated failed attempts.
         """
         if not self.api_token:
+            return False
+
+        client_addr = getattr(self, "client_address", None)
+        ip = client_addr[0] if client_addr else "unknown"
+        if _is_auth_rate_limited(ip):
             return False
 
         # Check Authorization header: Bearer <token>
@@ -110,6 +183,7 @@ class FIMHttpHandler(http.server.SimpleHTTPRequestHandler):
         if secrets.compare_digest(api_key.strip(), self.api_token):
             return True
 
+        _record_auth_failure(ip)
         return False
 
     def do_OPTIONS(self):
@@ -133,7 +207,7 @@ class FIMHttpHandler(http.server.SimpleHTTPRequestHandler):
         if path == "/health" or path == "/api/health":
             self._send_json(
                 200,
-                {"status": "HEALTHY", "version": "2.3.0", "timestamp": time.time()},
+                {"status": "HEALTHY", "version": __version__, "timestamp": time.time()},
                 include_cors=False,
             )
             return
@@ -208,6 +282,7 @@ class FIMHttpHandler(http.server.SimpleHTTPRequestHandler):
                     },
                 )
                 return
+            limit = min(limit, MAX_LIST_LIMIT)
             findings = self.db.get_unresolved_findings(limit=limit)
             self._send_json(200, {"findings": findings})
 
@@ -225,44 +300,50 @@ class FIMHttpHandler(http.server.SimpleHTTPRequestHandler):
                     },
                 )
                 return
+            limit = min(limit, MAX_LIST_LIMIT)
             valid, msg, count = self.db.audit.verify_integrity()
             events = self.db.audit.get_events(limit=limit)
             self._send_json(
                 200, {"chain_valid": valid, "message": msg, "total_events": count, "events": events}
             )
 
-        elif path == "/api/reports/html":
+        elif path in ("/api/reports/html", "/api/reports/json", "/api/reports/csv"):
             profile = query.get("profile", ["default"])[0]
-            try:
-                summary = self.comparator.check_baseline(profile_name=profile)
-                html_str = ReportGenerator.export_to_html(summary)
-                self._send_file_download(
-                    f"fim_report_{profile}.html", "text/html", html_str.encode("utf-8")
+            if not SAFE_NAME_RE.match(profile):
+                self._send_json(
+                    400,
+                    {
+                        "error": "Invalid profile name. Only letters, digits, '.', '_', and '-' are allowed."
+                    },
                 )
-            except Exception as e:
-                self._send_json(500, {"error": f"Failed to generate HTML report: {e}"})
+                return
+            fmt = path.rsplit("/", 1)[-1]
+            try:
+                now = time.time()
+                with _report_cache_lock:
+                    cached = _report_cache.get(profile)
+                    if cached and (now - cached[0]) < REPORT_CACHE_TTL_SECONDS:
+                        summary = cached[1]
+                    else:
+                        summary = self.comparator.check_baseline(profile_name=profile)
+                        _report_cache[profile] = (now, summary)
 
-        elif path == "/api/reports/json":
-            profile = query.get("profile", ["default"])[0]
-            try:
-                summary = self.comparator.check_baseline(profile_name=profile)
-                json_str = ReportGenerator.export_to_json(summary)
-                self._send_file_download(
-                    f"fim_report_{profile}.json", "application/json", json_str.encode("utf-8")
-                )
+                if fmt == "html":
+                    body = ReportGenerator.export_to_html(summary).encode("utf-8")
+                    ctype = "text/html"
+                elif fmt == "json":
+                    body = ReportGenerator.export_to_json(summary).encode("utf-8")
+                    ctype = "application/json"
+                else:
+                    body = ReportGenerator.export_to_csv(summary).encode("utf-8")
+                    ctype = "text/csv"
+                self._send_file_download(f"fim_report_{profile}.{fmt}", ctype, body)
             except Exception as e:
-                self._send_json(500, {"error": f"Failed to generate JSON report: {e}"})
-
-        elif path == "/api/reports/csv":
-            profile = query.get("profile", ["default"])[0]
-            try:
-                summary = self.comparator.check_baseline(profile_name=profile)
-                csv_str = ReportGenerator.export_to_csv(summary)
-                self._send_file_download(
-                    f"fim_report_{profile}.csv", "text/csv", csv_str.encode("utf-8")
+                req_id = uuid.uuid4().hex[:8]
+                logger.error(f"[{req_id}] Failed to generate {fmt.upper()} report for '{profile}': {e}")
+                self._send_json(
+                    500, {"error": f"Failed to generate {fmt.upper()} report.", "request_id": req_id}
                 )
-            except Exception as e:
-                self._send_json(500, {"error": f"Failed to generate CSV report: {e}"})
 
         else:
             self._send_json(404, {"error": f"Endpoint {path} not found"})
@@ -307,7 +388,15 @@ class FIMHttpHandler(http.server.SimpleHTTPRequestHandler):
             body = {}
 
         if path == "/baselines" or path == "/api/baselines":
-            name = body.get("name", "default")
+            name = str(body.get("name", "default"))
+            if not SAFE_NAME_RE.match(name):
+                self._send_json(
+                    400,
+                    {
+                        "error": "Invalid baseline name. Only letters, digits, '.', '_', and '-' are allowed."
+                    },
+                )
+                return
             paths = body.get("paths", [])
             algo = body.get("algo", "sha256")
             if not paths:
@@ -317,17 +406,31 @@ class FIMHttpHandler(http.server.SimpleHTTPRequestHandler):
             self._send_json(201, manifest.to_dict())
 
         elif path == "/checks" or path == "/api/checks":
-            profile = body.get("profile", "")
+            profile = str(body.get("profile", "") or "")
             if not profile:
                 baselines = self.db.list_baselines()
                 profile = baselines[0]["name"] if baselines else "default"
+            if not SAFE_NAME_RE.match(profile):
+                self._send_json(
+                    400,
+                    {
+                        "error": "Invalid profile name. Only letters, digits, '.', '_', and '-' are allowed."
+                    },
+                )
+                return
             summary = self.comparator.check_baseline(profile_name=profile)
+            with _report_cache_lock:
+                _report_cache[profile] = (time.time(), summary)
             self._send_json(200, summary.to_dict())
 
         elif path.startswith("/findings/") and path.endswith("/accept"):
             parts = path.strip("/").split("/")
             try:
                 fid = int(parts[1])
+            except (ValueError, IndexError):
+                self._send_json(400, {"error": "Invalid finding ID."})
+                return
+            try:
                 # Resolve reviewer identity strictly from server-side configuration to prevent audit forgery
                 configured_user = (
                     self.config.get("api.reviewer_identity")
@@ -341,7 +444,9 @@ class FIMHttpHandler(http.server.SimpleHTTPRequestHandler):
                 ok = self.db.accept_finding(fid, user=user)
                 self._send_json(200, {"success": ok, "finding_id": fid, "accepted_by": user})
             except Exception as e:
-                self._send_json(400, {"error": str(e)})
+                req_id = uuid.uuid4().hex[:8]
+                logger.error(f"[{req_id}] Failed to accept finding {fid}: {e}")
+                self._send_json(500, {"error": "Failed to accept finding.", "request_id": req_id})
 
         else:
             self._send_json(404, {"error": f"Endpoint {path} not found"})
@@ -369,6 +474,7 @@ def resolve_api_token(cfg: ConfigManager) -> str:
         token_file.write_text(generated, encoding="utf-8")
         if os.name != "nt":
             os.chmod(token_file, stat.S_IRUSR | stat.S_IWUSR)
+        return generated
     except Exception as e:
         logger.error(f"Failed to access or persist API token to '{token_file}': {e}")
         raise RuntimeError(
@@ -424,9 +530,7 @@ def run_server(
     FIMHttpHandler.api_token = api_token
 
     token_file = cfg.db_path.parent / ".api_token"
-    socketserver.ThreadingTCPServer.allow_reuse_address = True
-    socketserver.ThreadingTCPServer.daemon_threads = True
-    with socketserver.ThreadingTCPServer((host, port), FIMHttpHandler) as httpd:
+    with BoundedThreadingTCPServer((host, port), FIMHttpHandler, max_connections=64) as httpd:
         print("\n=======================================================")
         print(" 🛡️  FIM v2.3 REST API & Web Dashboard Running (Multi-threaded)")
         print(f" URL: http://{host}:{port}/")

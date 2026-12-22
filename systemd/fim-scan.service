@@ -4,7 +4,30 @@ Documentation=https://github.com/Jaswanth2609/file-integrity-monitor
 
 [Service]
 Type=oneshot
+User=fim
+Group=fim
+Environment=HOME=/var/lib/fim
+StateDirectory=fim
 WorkingDirectory=/opt/fim
 ExecStart=/usr/bin/python3 main.py check --profile default
 StandardOutput=journal
 StandardError=journal
+
+# Minimal capability for reading monitored files without full root privileges
+AmbientCapabilities=CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+
+# Hardening measures
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ReadWritePaths=/var/lib/fim
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+RestrictRealtime=true
+MemoryDenyWriteExecute=true

@@ -14,7 +14,7 @@ RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 FROM python:3.12-slim
 
 LABEL maintainer="Jaswanth <jaswanth@users.noreply.github.com>"
-LABEL version="2.3.0"
+LABEL version="2.3.4"
 LABEL description="File Integrity Monitor (FIM) with Ed25519 signing and Threat Intelligence"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -31,8 +31,10 @@ WORKDIR /app
 COPY --from=builder /install /install
 COPY . /app
 
-# Ensure proper non-root permissions
-RUN chown -R fim:fim /app /home/fim
+# Keep application code root-owned and read-only; only /home/fim is writable by fim
+RUN chown -R root:root /app \
+    && chmod -R a-w,a+rX /app \
+    && chown -R fim:fim /home/fim
 
 USER fim
 
@@ -44,4 +46,5 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
     CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health').read()" || exit 1
 
 ENTRYPOINT ["python3", "main.py"]
-CMD ["serve", "--host", "0.0.0.0", "--port", "8000", "--allow-remote"]
+# Bind to loopback by default. To expose externally, pass --host 0.0.0.0 --allow-remote explicitly.
+CMD ["serve", "--host", "127.0.0.1", "--port", "8000"]

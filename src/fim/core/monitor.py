@@ -6,6 +6,7 @@ Supports event debouncing, scheduled re-verification, threat intel enrichment, a
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Union
 
@@ -84,6 +85,7 @@ class LiveMonitor:
         self.running = False
         self._worker_thread: Optional[threading.Thread] = None
         self._observer: Optional[Any] = None
+        self._intel_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="fim-intel")
 
     def _get_verified_baseline(self) -> BaselineManifest:
         """Loads and cryptographically verifies the baseline, caching until DB modification."""
@@ -141,6 +143,22 @@ class LiveMonitor:
                 self._observer.join(timeout=2.0)
             except Exception:
                 pass
+        self._intel_executor.shutdown(wait=False, cancel_futures=True)
+
+    def _enrich_and_dispatch(self, finding_data: Dict[str, Any], file_hash: str) -> None:
+        """Runs optional threat-intel enrichment off the main event loop and dispatches the alert."""
+        try:
+            intel = self.vt_client.query_hash(file_hash)
+            if intel.verdict in ("MALICIOUS", "SUSPICIOUS"):
+                finding_data["severity"] = "CRITICAL"
+                finding_data[
+                    "description"
+                ] += f" (Threat Intel: {intel.verdict} - {intel.detection_ratio})"
+        except Exception:
+            pass
+        self.alert_mgr.dispatch(finding_data)
+        if self.alert_callback:
+            self.alert_callback(finding_data)
 
     def _start_watchdog(self, paths: List[str]) -> None:
         class WatchdogHandler(FileSystemEventHandler):
@@ -243,18 +261,13 @@ class LiveMonitor:
                 "new_hash": new_hash,
                 "attack_id": attack_id,
             }
-            # Optional Threat Intel lookup on new file
+            # Optional Threat Intel lookup on new file (bounded background pool to avoid stalling event loop)
             if self.config.vt_api_key and new_hash:
-                intel = self.vt_client.query_hash(new_hash)
-                if intel.verdict in ("MALICIOUS", "SUSPICIOUS"):
-                    finding_data["severity"] = "CRITICAL"
-                    finding_data[
-                        "description"
-                    ] += f" (Threat Intel: {intel.verdict} - {intel.detection_ratio})"
-
-            self.alert_mgr.dispatch(finding_data)
-            if self.alert_callback:
-                self.alert_callback(finding_data)
+                self._intel_executor.submit(self._enrich_and_dispatch, finding_data, new_hash)
+            else:
+                self.alert_mgr.dispatch(finding_data)
+                if self.alert_callback:
+                    self.alert_callback(finding_data)
 
         elif new_hash != b_entry.hash:
             # File modified
@@ -268,15 +281,10 @@ class LiveMonitor:
                 "new_hash": new_hash,
                 "attack_id": attack_id,
             }
-            # Threat Intel lookup on modified file
+            # Optional Threat Intel lookup on modified file (bounded background pool)
             if self.config.vt_api_key and new_hash:
-                intel = self.vt_client.query_hash(new_hash)
-                if intel.verdict in ("MALICIOUS", "SUSPICIOUS"):
-                    finding_data["severity"] = "CRITICAL"
-                    finding_data[
-                        "description"
-                    ] += f" (Threat Intel: {intel.verdict} - {intel.detection_ratio})"
-
-            self.alert_mgr.dispatch(finding_data)
-            if self.alert_callback:
-                self.alert_callback(finding_data)
+                self._intel_executor.submit(self._enrich_and_dispatch, finding_data, new_hash)
+            else:
+                self.alert_mgr.dispatch(finding_data)
+                if self.alert_callback:
+                    self.alert_callback(finding_data)

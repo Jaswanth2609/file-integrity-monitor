@@ -107,36 +107,50 @@ class BaselineManager:
     def _get_canonical_bytes(
         self, files: List[Dict[str, Any]], legacy_format: bool = False
     ) -> bytes:
-        sorted_files = sorted(files, key=lambda x: x["path"])
-        payload_parts = []
-        for f in sorted_files:
-            if legacy_format:
-                payload_parts.append(
-                    f"{f['path']}:{f['hash']}:{f.get('size', 0)}:{f.get('mode', 0)}:{f.get('mtime', 0.0)}"
-                )
-            else:
-                sym_target = str(f.get("symlink_target") or "")
-                if sym_target:
-                    payload_parts.append(
-                        f"{f['path']}:{f['hash']}:{f.get('size', 0)}:{f.get('mode', 0)}:{f.get('mtime', 0.0)}:{sym_target}"
-                    )
-                else:
-                    payload_parts.append(
-                        f"{f['path']}:{f['hash']}:{f.get('size', 0)}:{f.get('mode', 0)}:{f.get('mtime', 0.0)}"
-                    )
-        return "\n".join(payload_parts).encode("utf-8")
+        """
+        Produces deterministic canonical bytes for baseline signing.
+        Uses collision-free, length/delimiter-safe JSON (v2) by default so filenames
+        containing ':' or '\\n' cannot produce ambiguous encodings across file sets.
+        legacy_format=True is retained solely for verifying pre-v2 baselines.
+        """
+        sorted_files = sorted(files, key=lambda x: str(x["path"]))
+        if legacy_format:
+            payload_parts = [
+                f"{f['path']}:{f['hash']}:{f.get('size', 0)}:{f.get('mode', 0)}:{f.get('mtime', 0.0)}"
+                for f in sorted_files
+            ]
+            return "\n".join(payload_parts).encode("utf-8")
+
+        records = [
+            {
+                "path": str(f["path"]),
+                "hash": str(f["hash"]),
+                "size": int(f.get("size", 0)),
+                "mode": int(f.get("mode", 0)),
+                "mtime": float(f.get("mtime", 0.0)),
+                "is_symlink": (
+                    bool(f["is_symlink"]) if "is_symlink" in f else bool(f.get("symlink_target"))
+                ),
+                "symlink_target": str(f.get("symlink_target") or ""),
+            }
+            for f in sorted_files
+        ]
+        return json.dumps(
+            {"v": 2, "records": records}, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
 
     def _calculate_signature(
         self,
         files: List[Dict[str, Any]],
-        signing_type: str = "hmac",
+        signing_type: Optional[str] = None,
         secret_key: Optional[str] = None,
         private_key_path: Optional[Union[str, Path]] = None,
         legacy_format: bool = False,
     ) -> str:
         """Calculates signature (Ed25519 asymmetric or HMAC-SHA256) across sorted canonical records."""
+        selected_type = (signing_type or self.config.get("signing.type", "ed25519")).lower()
         canonical_bytes = self._get_canonical_bytes(files, legacy_format=legacy_format)
-        if (signing_type == "ed25519" or private_key_path) and AsymmetricEngine.is_available():
+        if (selected_type == "ed25519" or private_key_path) and AsymmetricEngine.is_available():
             priv_p = (
                 private_key_path
                 or self.config.get("signing.private_key_path")
@@ -272,7 +286,7 @@ class BaselineManager:
         exclude_patterns: Optional[List[str]] = None,
         include_patterns: Optional[List[str]] = None,
         progress_callback: Optional[Any] = None,
-        signing_type: str = "hmac",
+        signing_type: Optional[str] = None,
         private_key_path: Optional[Union[str, Path]] = None,
     ) -> BaselineManifest:
         """
@@ -332,9 +346,9 @@ class BaselineManager:
         )
         root_strs = [str(Path(p).expanduser().resolve()) for p in paths]
         key_fp = (
-            self.calculate_key_fingerprint(self.config.secret_key)
-            if signing_type == "hmac"
-            else "ed25519"
+            "ed25519"
+            if signature.startswith("ed25519:")
+            else self.calculate_key_fingerprint(self.config.secret_key)
         )
 
         # Persist in DB
@@ -493,7 +507,9 @@ class BaselineManager:
                 mtime=f.get("mtime", 0.0),
                 ctime=f.get("ctime", 0.0),
                 inode=f.get("inode", 0),
-                is_symlink=bool(f.get("symlink_target")),
+                is_symlink=(
+                    bool(f["is_symlink"]) if "is_symlink" in f else bool(f.get("symlink_target"))
+                ),
                 symlink_target=f.get("symlink_target") or None,
             )
             for f in files_data

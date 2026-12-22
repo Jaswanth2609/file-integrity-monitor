@@ -35,7 +35,7 @@ from fim.crypto.entropy import validate_secret_entropy, load_secure_key_file
 from fim.errors import BaselineTamperedError, FileNotFoundError_
 from fim.intel.ratelimit import TokenBucketRateLimiter
 from fim.intel.yara_scanner import YaraEngine
-from fim.logging import JSONLogFormatter
+from fim.logsetup import JSONLogFormatter
 from fim.reports.generator import ReportGenerator
 from fim.storage.audit_chain import AuditChain
 from fim.storage.db import DatabaseManager
@@ -52,6 +52,7 @@ class TestFIMv2(unittest.TestCase):
         self.config.set("database.path", str(self.db_path))
         self.config.set("database.audit_log_path", str(self.audit_db_path))
         self.config.set("app.secret_key", "test-secret-hmac-key-v2-secure-9x8f7a6b")
+        self.config.set("signing.type", "hmac")
         self.config.save()
 
         self.db = DatabaseManager(self.db_path, audit_db_path=self.audit_db_path)
@@ -1057,9 +1058,234 @@ class TestFIMv2(unittest.TestCase):
 
         # 3. JS rendering must use safe textContent and setAttribute rather than innerHTML path interpolation
         self.assertNotIn('title="${f.path}"', js_content)
-        self.assertNotIn('<td>${f.description || \'\'}</td>', js_content)
+        self.assertNotIn("<td>${f.description || ''}</td>", js_content)
         self.assertIn("textContent", js_content)
         self.assertIn('setAttribute("title"', js_content)
+
+    def test_tc053_resolve_api_token_first_run(self):
+        """TC-053: First-run resolve_api_token() generates, persists (0600), and returns the token."""
+        fresh_dir = Path(self.test_dir) / "fresh_token_dir"
+        fresh_db = fresh_dir / "fim.db"
+        cfg = ConfigManager(str(fresh_dir / "config.yaml"))
+        cfg.set("database.path", str(fresh_db))
+        cfg.set("api.bearer_token", "")
+
+        # Ensure env vars don't mask first-run generation
+        orig_token = os.environ.pop("FIM_API_TOKEN", None)
+        orig_bearer = os.environ.pop("FIM_API_BEARER_TOKEN", None)
+        try:
+            first_token = resolve_api_token(cfg)
+            self.assertIsNotNone(first_token)
+            self.assertIsInstance(first_token, str)
+            self.assertEqual(len(first_token), 64)
+
+            token_file = fresh_dir / ".api_token"
+            self.assertTrue(token_file.exists())
+            self.assertEqual(token_file.read_text(encoding="utf-8").strip(), first_token)
+            if os.name != "nt":
+                mode = stat.S_IMODE(token_file.stat().st_mode)
+                self.assertEqual(mode, 0o600)
+
+            # Second run must return the exact same persisted token
+            second_token = resolve_api_token(cfg)
+            self.assertEqual(second_token, first_token)
+        finally:
+            if orig_token is not None:
+                os.environ["FIM_API_TOKEN"] = orig_token
+            if orig_bearer is not None:
+                os.environ["FIM_API_BEARER_TOKEN"] = orig_bearer
+
+    def test_tc054_default_signing_type_is_ed25519(self):
+        """TC-054: Default signing type in DEFAULT_CONFIG is asymmetric ed25519."""
+        from fim.config import DEFAULT_CONFIG
+
+        self.assertEqual(DEFAULT_CONFIG["signing"]["type"], "ed25519")
+
+    def test_tc055_html_report_escapes_malicious_filename(self):
+        """TC-055: Malicious HTML/JS payloads in file names and descriptions are escaped in HTML reports."""
+        malicious_path = '/tmp/<script>alert("xss")</script>" onmouseover="alert(1).txt'
+        malicious_desc = "<img src=x onerror=alert(1)> modified"
+        data = {
+            "profile": '<script>alert("prof")</script>',
+            "exit_code": 1,
+            "has_changes": True,
+            "findings": [
+                {
+                    "severity": "CRITICAL",
+                    "change_type": "ADDED",
+                    "path": malicious_path,
+                    "description": malicious_desc,
+                    "attack_id": "T1036",
+                    "new_hash": "a" * 64,
+                }
+            ],
+        }
+        rendered = ReportGenerator.export_to_html(data)
+        self.assertNotIn("<script>alert(", rendered)
+        self.assertNotIn("<img src=x onerror=", rendered)
+        self.assertNotIn('" onmouseover="alert(1)', rendered)
+        self.assertIn("&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;", rendered)
+        self.assertIn("&lt;img src=x onerror=alert(1)&gt;", rendered)
+
+    def test_tc056_http_security_headers_on_real_response(self):
+        """TC-056: Live FIMHttpHandler emits CSP and browser defense headers on HTML, JS, and JSON."""
+        import threading
+        import urllib.request
+        from http.server import HTTPServer
+
+        class TestHandler(FIMHttpHandler):
+            pass
+
+        TestHandler.config = self.config
+        TestHandler.db = self.db
+        TestHandler.baseline_mgr = BaselineManager(self.config, self.db)
+        TestHandler.comparator = IntegrityComparator(self.config, self.db)
+        TestHandler.web_dir = _src_dir / "fim" / "web"
+        TestHandler.api_token = "header-test-token-12345678901234567890"
+
+        server = HTTPServer(("127.0.0.1", 0), TestHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for endpoint in ("/", "/dashboard.js", "/health"):
+                url = f"http://127.0.0.1:{port}{endpoint}"
+                with urllib.request.urlopen(url, timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertEqual(
+                        resp.headers.get("Content-Security-Policy"), "default-src 'self'"
+                    )
+                    self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+                    self.assertEqual(resp.headers.get("X-Frame-Options"), "DENY")
+                    self.assertEqual(resp.headers.get("Referrer-Policy"), "no-referrer")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_tc057_finding_accept_default_reviewer_identity(self):
+        """TC-057: POST /findings/<id>/accept defaults to server reviewer identity when unset."""
+        import io
+
+        run_id = self.db.start_scan_run("default-rev-prof", 1000.0)
+        self.db.save_findings(
+            run_id,
+            [
+                {
+                    "path": "/tmp/suspicious.bin",
+                    "severity": "HIGH",
+                    "change_type": "ADDED",
+                    "description": "Suspicious binary",
+                }
+            ],
+        )
+        fid = self.db.get_unresolved_findings()[0]["id"]
+        responses = []
+
+        cfg = ConfigManager(str(Path(self.test_dir) / "default_rev_config.yaml"))
+        cfg.set("database.path", str(self.db_path))
+        cfg.set("api.reviewer_identity", "")
+
+        class MockDefaultHandler:
+            path = f"/findings/{fid}/accept"
+            db = self.db
+            config = cfg
+            MAX_REQUEST_BODY_BYTES = 1024 * 1024
+
+            def _check_auth(self):
+                return True
+
+            def _send_json(self, status, payload):
+                responses.append((status, payload))
+
+        orig_rev = os.environ.pop("FIM_API_REVIEWER", None)
+        orig_user = os.environ.pop("FIM_API_USER", None)
+        try:
+            payload = json.dumps({"user": "spoofed-attacker"}).encode("utf-8")
+            handler = MockDefaultHandler()
+            handler.headers = {"Content-Length": str(len(payload))}
+            handler.rfile = io.BytesIO(payload)
+            FIMHttpHandler.do_POST(handler)
+        finally:
+            if orig_rev is not None:
+                os.environ["FIM_API_REVIEWER"] = orig_rev
+            if orig_user is not None:
+                os.environ["FIM_API_USER"] = orig_user
+
+        self.assertEqual(responses[-1][0], 200)
+        self.assertEqual(responses[-1][1]["accepted_by"], "api-reviewer")
+        self.assertNotEqual(responses[-1][1]["accepted_by"], "spoofed-attacker")
+
+    def test_tc058_canonical_bytes_unambiguous(self):
+        """TC-058 (H2): Delimiter characters ':' and '\\n' in paths cannot forge baseline signatures."""
+        b_mgr = BaselineManager(self.config, self.db)
+        set_a = [{"path": "x:abc123:0:0:0.0", "hash": "def456", "size": 1, "mode": 420, "mtime": 0.0}]
+        set_b = [{"path": "x", "hash": "abc123", "size": 0, "mode": 0, "mtime": 0.0}]
+        self.assertNotEqual(
+            b_mgr._get_canonical_bytes(set_a),
+            b_mgr._get_canonical_bytes(set_b),
+        )
+        sig_a = b_mgr._calculate_hmac_signature(set_a)
+        sig_b = b_mgr._calculate_hmac_signature(set_b)
+        self.assertNotEqual(sig_a, sig_b)
+
+    def test_tc059_master_key_file_entropy_validated(self):
+        """TC-059 (M2): Weak .master_key file fails validation instead of being accepted silently."""
+        from fim.errors import ConfigurationError
+
+        key_dir = Path(self.test_dir) / "weak_key_dir"
+        key_dir.mkdir()
+        (key_dir / ".master_key").write_text("aaaaaaaaaaaaaaaa", encoding="utf-8")
+
+        cfg = ConfigManager(str(key_dir / "config.yaml"))
+        cfg.set("database.path", str(key_dir / "fim.db"))
+        cfg.set("app.secret_key", "")
+
+        orig_env = os.environ.pop("FIM_SECRET_KEY", None)
+        try:
+            with self.assertRaises(ConfigurationError):
+                _ = cfg.secret_key
+        finally:
+            if orig_env is not None:
+                os.environ["FIM_SECRET_KEY"] = orig_env
+
+    def test_tc060_report_profile_rejects_header_injection(self):
+        """TC-060 (M3): /api/reports/* rejects profile names with CRLF or illegal characters."""
+        responses = []
+
+        class MockReportHandler:
+            path = "/api/reports/html?profile=evil%0d%0aX-Injected:%201"
+            headers = {}
+
+            def _check_auth(self):
+                return True
+
+            def _send_json(self, status, payload):
+                responses.append((status, payload))
+
+        FIMHttpHandler.do_GET(MockReportHandler())
+        self.assertEqual(responses[-1][0], 400)
+        self.assertIn("Invalid profile name", responses[-1][1]["error"])
+
+    def test_tc061_auth_failure_rate_limiting(self):
+        """TC-061 (H3): Repeated failed auth attempts trigger rate limiting for that client IP."""
+        from fim.api.server import AUTH_FAILURE_LIMIT, _auth_failures, _is_auth_rate_limited
+
+        test_ip = "203.0.113.99"
+        _auth_failures.pop(test_ip, None)
+
+        class MockRateHandler:
+            api_token = "valid-secret-token-1234567890123456"
+            headers = {"Authorization": "Bearer wrong-token"}
+            client_address = (test_ip, 12345)
+
+        h = MockRateHandler()
+        for _ in range(AUTH_FAILURE_LIMIT):
+            self.assertFalse(FIMHttpHandler._check_auth(h))
+        self.assertTrue(_is_auth_rate_limited(test_ip))
+        # Even the valid token is blocked once rate-limited
+        h.headers = {"Authorization": f"Bearer {h.api_token}"}
+        self.assertFalse(FIMHttpHandler._check_auth(h))
+        _auth_failures.pop(test_ip, None)
 
 
 if __name__ == "__main__":

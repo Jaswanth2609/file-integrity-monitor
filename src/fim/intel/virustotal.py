@@ -58,6 +58,7 @@ class VirusTotalClient(BaseIntelProvider):
             cached = self.db.get_cached_intel(clean_hash, max_age_seconds=self.cache_ttl)
             if cached and cached.get("provider") == self.name:
                 v_str = cached.get("verdict", "UNKNOWN")
+                raw_j = cached.get("raw_json", {})
                 return IntelReport(
                     provider=self.name,
                     query_hash=clean_hash,
@@ -65,9 +66,12 @@ class VirusTotalClient(BaseIntelProvider):
                         Verdict(v_str) if v_str in Verdict._value2member_map_ else Verdict.UNKNOWN
                     ),
                     malicious_count=cached.get("detections", 0),
+                    suspicious_count=raw_j.get("suspicious_count", 0) if isinstance(raw_j, dict) else 0,
                     total_engines=cached.get("total_engines", 0),
+                    threat_names=raw_j.get("threat_names", []) if isinstance(raw_j, dict) else [],
+                    tags=raw_j.get("tags", []) if isinstance(raw_j, dict) else [],
                     cached=True,
-                    details=cached.get("raw_json", {}),
+                    details=raw_j if isinstance(raw_j, dict) else {},
                     status="SUCCESS",
                 )
 
@@ -227,7 +231,7 @@ class VirusTotalClient(BaseIntelProvider):
 
         # 5. Persist into SQLite cache
         self.db.cache_intel(
-            hash_val=clean_hash,
+            file_hash=clean_hash,
             provider=self.name,
             verdict=verdict.value,
             detections=malicious,

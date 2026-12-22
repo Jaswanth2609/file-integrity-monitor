@@ -5,6 +5,7 @@ Supports both direct string returns (for HTTP API endpoints) and file persistenc
 """
 
 import csv
+import html
 import io
 import json
 from datetime import datetime, timezone
@@ -115,7 +116,7 @@ class ReportGenerator:
         """Exports a modern, self-contained HTML report with responsive dark styling and filters."""
         norm = ReportGenerator._normalize_data(data)
         findings = norm.get("findings", [])
-        profile = norm.get("profile", "Default")
+        profile = html.escape(str(norm.get("profile", "Default")), quote=True)
         exported_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
         crit_count = sum(1 for f in findings if f.get("severity") == "CRITICAL")
@@ -125,16 +126,22 @@ class ReportGenerator:
 
         rows_html = []
         for f in findings:
-            sev = f.get("severity", "INFO")
-            badge_class = f"badge-{sev.lower()}"
+            raw_sev = str(f.get("severity", "INFO"))
+            sev = html.escape(raw_sev, quote=True)
+            badge_class = f"badge-{html.escape(raw_sev.lower(), quote=True)}"
+            change_type = html.escape(str(f.get("change_type", "EVENT")), quote=True)
+            path_esc = html.escape(str(f.get("path", "")), quote=True)
+            desc_esc = html.escape(str(f.get("description", "")), quote=True)
+            attack_id = html.escape(str(f.get("attack_id") or "—"), quote=True)
+            hash_val = html.escape(str(f.get("new_hash") or f.get("old_hash") or "—"), quote=True)
             rows_html.append(f"""
                 <tr>
                     <td><span class="badge {badge_class}">{sev}</span></td>
-                    <td><strong>{f.get('change_type', 'EVENT')}</strong></td>
-                    <td class="code-path">{f.get('path', '')}</td>
-                    <td>{f.get('description', '')}</td>
-                    <td><code>{f.get('attack_id') or '—'}</code></td>
-                    <td><code class="hash-str">{f.get('new_hash') or f.get('old_hash') or '—'}</code></td>
+                    <td><strong>{change_type}</strong></td>
+                    <td class="code-path">{path_esc}</td>
+                    <td>{desc_esc}</td>
+                    <td><code>{attack_id}</code></td>
+                    <td><code class="hash-str">{hash_val}</code></td>
                 </tr>
             """)
 
