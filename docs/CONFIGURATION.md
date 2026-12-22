@@ -1,6 +1,6 @@
 # Configuration Reference
 
-> Note: `src/fim/config.py` is the Python configuration module; `config/` at the repository root holds YAML files (`config.example.yaml`, `rules.yaml`, and `yara_rules/default.yar`).
+> Note: `src/fim/config.py` is the Python configuration module; `config/` at the repository root holds YAML files (`config.example.yaml` and `rules.yaml`). Packaged default YARA rules live in `src/fim/data/yara/default.yar`.
 
 Copy `config/config.example.yaml` to `~/.fim/config.yaml`, or point `FIM_CONFIG` / `--config` to a custom file.
 

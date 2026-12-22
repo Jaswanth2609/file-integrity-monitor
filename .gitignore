@@ -8,3 +8,16 @@ venv/
 config/config.yaml
 .coverage
 .coverage.*
+# Python build artifacts
+build/
+dist/
+*.egg-info/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Test artifacts
+.coverage
+.pytest_cache/

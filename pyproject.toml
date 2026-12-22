@@ -67,7 +67,12 @@ Issues = "https://github.com/Jaswanth2609/file-integrity-monitor/issues"
 where = ["src"]
 
 [tool.setuptools.package-data]
-fim = ["web/*.html", "web/*.css", "web/*.js"]
+fim = [
+    "web/*.html",
+    "web/*.css",
+    "web/*.js",
+    "data/yara/*.yar",
+]
 
 [tool.setuptools.dynamic]
 version = {attr = "fim.__version__"}

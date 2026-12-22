@@ -8,6 +8,7 @@ signature evaluator as an automatic fallback.
 
 import logging
 import re
+from importlib.resources import files
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -22,21 +23,16 @@ except ImportError:
     HAVE_NATIVE_YARA = False
 
 _FALLBACK_WARNED = False
-_DEFAULT_RULES_FILE = (
-    Path(__file__).resolve().parents[3] / "config" / "yara_rules" / "default.yar"
-)
 
 
 def _load_default_yara_rules() -> str:
-    """Loads default YARA rules from config/yara_rules/default.yar (single source of truth)."""
-    if _DEFAULT_RULES_FILE.exists():
-        try:
-            return _DEFAULT_RULES_FILE.read_text(encoding="utf-8")
-        except Exception as e:
-            logger.warning(f"Failed to read default YARA rules at {_DEFAULT_RULES_FILE}: {e}")
-    else:
-        logger.warning(f"Default YARA rules file not found: {_DEFAULT_RULES_FILE}")
-    return ""
+    """Load the packaged default YARA rules."""
+    try:
+        rules_path = files("fim").joinpath("data/yara/default.yar")
+        return rules_path.read_text(encoding="utf-8")
+    except Exception as e:
+        logger.warning(f"Failed to load packaged default YARA rules: {e}")
+        return ""
 
 
 @dataclass

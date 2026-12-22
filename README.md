@@ -105,7 +105,7 @@ api:
 ```
 
 All keys and defaults: [docs/CONFIGURATION.md](docs/CONFIGURATION.md). Rule definitions and path
-exclusions live in `config/rules.yaml`; default YARA rules live in `config/yara_rules/default.yar`.
+exclusions live in `config/rules.yaml`; packaged default YARA rules live in `src/fim/data/yara/default.yar`.
 
 ## Deployment
 

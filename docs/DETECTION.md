@@ -11,7 +11,7 @@ This catches custom payloads, modified scripts, and webshells whose hashes have 
 
 ## YARA Rule Source of Truth
 
-Default detection rules live in `config/yara_rules/default.yar` and are loaded directly by `src/fim/intel/yara_scanner.py`. Add custom `.yar` / `.yara` files to your configured `yara.rules_dir` to extend detection without editing code.
+Default detection rules are packaged in `src/fim/data/yara/default.yar` and loaded via `importlib.resources` by `src/fim/intel/yara_scanner.py`. Add custom `.yar` / `.yara` files to your configured `yara.rules_dir` to extend detection without editing code.
 
 - When `yara-python` is installed, native libyara compilation is used.
 - When `yara-python` is absent, FIM falls back to a pure-Python rule matcher with a startup warning.
