@@ -1,23 +1,40 @@
-__pycache__/
-*.py[cod]
-venv/
-.env
-*.db
-*.sqlite3
-/reports/
-config/config.yaml
-.coverage
-.coverage.*
-# Python build artifacts
-build/
-dist/
-*.egg-info/
+# Generated reports
+reports/
 
 # Python cache
 __pycache__/
+*.pyc
 *.py[cod]
 *.pyo
 
-# Test artifacts
+# Local FIM state & databases
+.fim/
+*.db
+*.sqlite3
+
+# Secrets & environment
+.env
+
+# Virtual environments
+venv/
+.venv/
+
+# Build & test artifacts
+build/
+dist/
+*.egg-info/
 .coverage
+.coverage.*
 .pytest_cache/
+.ruff_cache/
+
+# Local config override
+config/config.yaml
+config/config.json
+
+# IDE folders
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store

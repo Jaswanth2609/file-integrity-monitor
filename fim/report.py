@@ -1,7 +1,6 @@
 """
-Multi-Format Report Generator for FIM v2.3.
-Exports verification and scan results to JSON, CSV, formatted TXT, and interactive HTML.
-Supports both direct string returns (for HTTP API endpoints) and file persistence.
+Multi-Format Report Generator for FIM (stdlib-only).
+Exports verification results to HTML, CSV, JSON, and plain text.
 """
 
 import csv
@@ -14,7 +13,7 @@ from typing import Any, Dict, Optional, Union
 
 
 class ReportGenerator:
-    """Generates structured audit reports in multiple formats."""
+    """Generates structured audit reports in HTML, CSV, JSON, and TXT formats."""
 
     @staticmethod
     def _normalize_data(data: Any) -> Dict[str, Any]:
@@ -35,11 +34,10 @@ class ReportGenerator:
 
     @staticmethod
     def export_to_json(data: Any, output_path: Optional[Union[str, Path]] = None) -> str:
-        """Exports report to formatted JSON following the FIM schema."""
         norm = ReportGenerator._normalize_data(data)
         wrapped = {
-            "schema_version": "2.3.0",
-            "generator": "File Integrity Monitor (FIM) v2.3",
+            "schema_version": "3.0.0",
+            "generator": "File Integrity Monitor (FIM)",
             "exported_at": datetime.now(timezone.utc).isoformat(),
             "report_data": norm,
         }
@@ -47,7 +45,6 @@ class ReportGenerator:
 
     @staticmethod
     def export_to_csv(data: Any, output_path: Optional[Union[str, Path]] = None) -> str:
-        """Exports findings or scan results to standard CSV."""
         norm = ReportGenerator._normalize_data(data)
         findings = norm.get("findings", [])
         if not findings and isinstance(norm.get("files"), list):
@@ -62,26 +59,21 @@ class ReportGenerator:
             "new_hash",
             "attack_id",
         ]
-
         output_io = io.StringIO()
         writer = csv.DictWriter(output_io, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()
         for row in findings:
             if isinstance(row, dict):
                 writer.writerow(row)
-
-        content = output_io.getvalue()
-        return ReportGenerator._write_or_return(content, output_path)
+        return ReportGenerator._write_or_return(output_io.getvalue(), output_path)
 
     @staticmethod
     def export_to_txt(data: Any, output_path: Optional[Union[str, Path]] = None) -> str:
-        """Exports human-readable ASCII/Text audit report."""
         norm = ReportGenerator._normalize_data(data)
         findings = norm.get("findings", [])
-
         lines = [
             "=" * 78,
-            " FILE INTEGRITY MONITOR (FIM) v2.3 - AUDIT REPORT",
+            " FILE INTEGRITY MONITOR (FIM) - AUDIT REPORT",
             "=" * 78,
             f" Report Generated : {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}",
             f" Profile / Target : {norm.get('profile', norm.get('target', 'Manual Scan'))}",
@@ -91,9 +83,8 @@ class ReportGenerator:
             " FINDINGS SUMMARY",
             "-" * 78,
         ]
-
         if not findings:
-            lines.append(" [✓] No unauthorized changes or integrity violations detected.")
+            lines.append(" [OK] No unauthorized changes or integrity violations detected.")
         else:
             for idx, f in enumerate(findings, 1):
                 lines.append(
@@ -107,13 +98,11 @@ class ReportGenerator:
                 if f.get("new_hash"):
                     lines.append(f"     New Hash  : {f.get('new_hash')}")
                 lines.append("")
-
         lines.append("=" * 78)
         return ReportGenerator._write_or_return("\n".join(lines), output_path)
 
     @staticmethod
     def export_to_html(data: Any, output_path: Optional[Union[str, Path]] = None) -> str:
-        """Exports a modern, self-contained HTML report with responsive dark styling and filters."""
         norm = ReportGenerator._normalize_data(data)
         findings = norm.get("findings", [])
         profile = html.escape(str(norm.get("profile", "Default")), quote=True)
@@ -134,7 +123,8 @@ class ReportGenerator:
             desc_esc = html.escape(str(f.get("description", "")), quote=True)
             attack_id = html.escape(str(f.get("attack_id") or "—"), quote=True)
             hash_val = html.escape(str(f.get("new_hash") or f.get("old_hash") or "—"), quote=True)
-            rows_html.append(f"""
+            rows_html.append(
+                f"""
                 <tr>
                     <td><span class="badge {badge_class}">{sev}</span></td>
                     <td><strong>{change_type}</strong></td>
@@ -143,20 +133,23 @@ class ReportGenerator:
                     <td><code>{attack_id}</code></td>
                     <td><code class="hash-str">{hash_val}</code></td>
                 </tr>
-            """)
+                """
+            )
 
         table_body = (
             "".join(rows_html)
             if rows_html
             else '<tr><td colspan="6" style="text-align:center; padding: 2rem;">No file changes detected. Integrity verified.</td></tr>'
         )
+        status_cls = "badge-critical" if findings else "badge-low"
+        status_txt = "CHANGES DETECTED" if findings else "SYSTEM VERIFIED"
 
         html_content = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>FIM v2.3 - Security Audit Report</title>
+    <title>FIM - Security Audit Report</title>
     <style>
         :root {{
             --bg-primary: #0f172a;
@@ -242,37 +235,23 @@ class ReportGenerator:
     <div class="container">
         <div class="header">
             <div>
-                <h1>🛡️ File Integrity Monitor Report</h1>
+                <h1>File Integrity Monitor Report</h1>
                 <p style="color: var(--text-muted); font-size: 0.9rem; margin-top: 0.25rem;">
                     Profile: <strong>{profile}</strong> | Generated: {exported_at}
                 </p>
             </div>
             <div>
-                <span class="badge {'badge-critical' if len(findings) > 0 else 'badge-low'}" style="font-size: 1rem; padding: 0.5rem 1rem;">
-                    {'CHANGES DETECTED' if len(findings) > 0 else 'SYSTEM VERIFIED'}
+                <span class="badge {status_cls}" style="font-size: 1rem; padding: 0.5rem 1rem;">
+                    {status_txt}
                 </span>
             </div>
         </div>
-
         <div class="metrics-grid">
-            <div class="card">
-                <h4>Total Changes</h4>
-                <div class="value">{len(findings)}</div>
-            </div>
-            <div class="card">
-                <h4>Critical Findings</h4>
-                <div class="value text-crit">{crit_count}</div>
-            </div>
-            <div class="card">
-                <h4>High Findings</h4>
-                <div class="value text-high">{high_count}</div>
-            </div>
-            <div class="card">
-                <h4>Medium / Low</h4>
-                <div class="value text-med">{med_count + low_count}</div>
-            </div>
+            <div class="card"><h4>Total Changes</h4><div class="value">{len(findings)}</div></div>
+            <div class="card"><h4>Critical Findings</h4><div class="value text-crit">{crit_count}</div></div>
+            <div class="card"><h4>High Findings</h4><div class="value text-high">{high_count}</div></div>
+            <div class="card"><h4>Medium / Low</h4><div class="value text-med">{med_count + low_count}</div></div>
         </div>
-
         <table>
             <thead>
                 <tr>
@@ -280,13 +259,11 @@ class ReportGenerator:
                     <th>Change Type</th>
                     <th>Path</th>
                     <th>Description</th>
-                    <th>MITRE ATT&CK</th>
+                    <th>MITRE ATT&amp;CK</th>
                     <th>Hash</th>
                 </tr>
             </thead>
-            <tbody>
-                {table_body}
-            </tbody>
+            <tbody>{table_body}</tbody>
         </table>
     </div>
 </body>

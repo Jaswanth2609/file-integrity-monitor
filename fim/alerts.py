@@ -1,16 +1,37 @@
 """
-Alert Notification Channels for FIM v2.3.
-Supports Console, Log File, SMTP Email, Slack Webhook, Telegram Bot, Webhooks, and Syslog.
+Alert Notification Channels and Manager for FIM (stdlib-only).
+Supports Console, Log File, Slack, Telegram, Email (SMTP), Webhook, and Syslog.
 """
 
+import datetime
 import json
 import logging
 import smtplib
 import socket
+import time
 import urllib.request
-from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
 from typing import Any, Dict, Optional
+
+from .baseline import ConfigManager
+from .checker import Severity
+from .ledger import DatabaseManager
+
+
+def _time_iso() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+def _post_json(url: str, payload: Dict[str, Any], headers: Optional[Dict[str, str]] = None) -> bool:
+    try:
+        data = json.dumps(payload).encode("utf-8")
+        h = headers or {"Content-Type": "application/json"}
+        req = urllib.request.Request(url, data=data, headers=h)
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.status in (200, 201, 202, 204)
+    except Exception:
+        return False
 
 
 class ConsoleAlertChannel:
@@ -18,7 +39,6 @@ class ConsoleAlertChannel:
         sev = alert_data.get("severity", "INFO")
         path = alert_data.get("path", "")
         desc = alert_data.get("description", "")
-        # ANSI colors
         color = (
             "\033[91m"
             if sev in ("CRITICAL", "HIGH")
@@ -45,17 +65,6 @@ class LogFileAlertChannel:
         return True
 
 
-def _post_json(url: str, payload: Dict[str, Any], headers: Optional[Dict[str, str]] = None) -> bool:
-    try:
-        data = json.dumps(payload).encode("utf-8")
-        h = headers or {"Content-Type": "application/json"}
-        req = urllib.request.Request(url, data=data, headers=h)
-        with urllib.request.urlopen(req, timeout=10) as resp:  # nosec B310
-            return resp.status in (200, 201, 202, 204)
-    except Exception:
-        return False
-
-
 class SlackAlertChannel:
     def __init__(self, webhook_url: str):
         self.webhook_url = webhook_url
@@ -73,7 +82,7 @@ class SlackAlertChannel:
             "attachments": [
                 {
                     "color": color,
-                    "title": f"🚨 FIM Alert: {sev} - {alert_data.get('change_type', 'CHANGE')}",
+                    "title": f"FIM Alert: {sev} - {alert_data.get('change_type', 'CHANGE')}",
                     "fields": [
                         {
                             "title": "File Path",
@@ -116,7 +125,7 @@ class TelegramAlertChannel:
             return False
         sev = alert_data.get("severity", "INFO")
         text = (
-            f"🚨 *FIM Alert [{sev}]*\n"
+            f"*FIM Alert [{sev}]*\n"
             f"*Path:* `{alert_data.get('path')}`\n"
             f"*Change:* {alert_data.get('change_type')}\n"
             f"*Details:* {alert_data.get('description')}\n"
@@ -153,7 +162,7 @@ class EmailAlertChannel:
             msg["To"] = self.cfg.get("recipient")
 
             body = (
-                f"Security Alert from File Integrity Monitor v2.3\n\n"
+                f"Security Alert from File Integrity Monitor\n\n"
                 f"Severity    : {sev}\n"
                 f"Path        : {alert_data.get('path')}\n"
                 f"Change Type : {alert_data.get('change_type')}\n"
@@ -184,21 +193,83 @@ class SyslogAlertChannel:
 
     def send(self, alert_data: Dict[str, Any]) -> bool:
         try:
-            msg = f"<14>1 {time_iso()} FIM - - - {json.dumps(alert_data)}"
+            msg = f"<14>1 {_time_iso()} FIM - - - {json.dumps(alert_data)}"
             data = msg.encode("utf-8")
             if self.protocol == "tcp":
                 with socket.create_connection((self.host, self.port), timeout=5) as s:
                     s.sendall(data)
             else:
-                s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                s.sendto(data, (self.host, self.port))
-                s.close()
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                    s.sendto(data, (self.host, self.port))
             return True
         except Exception:
             return False
 
 
-def time_iso():
-    import datetime
+class AlertManager:
+    """Manages alert routing, severity filtering, and cooldown de-duplication."""
 
-    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+    def __init__(
+        self, config: Optional[ConfigManager] = None, db: Optional[DatabaseManager] = None
+    ):
+        self.config = config or ConfigManager()
+        self.db = db or DatabaseManager(self.config.db_path)
+        self.min_sev = self.config.get("alerts.min_severity", "MEDIUM")
+        self.cooldown_seconds = float(self.config.get("alerts.cooldown_seconds", 60.0))
+        self.last_sent: Dict[str, float] = {}
+        self._init_channels()
+
+    def _init_channels(self) -> None:
+        self.channels: Dict[str, Any] = {}
+        ch_cfg = self.config.get("alerts.channels", {})
+
+        if ch_cfg.get("console", {}).get("enabled", True):
+            self.channels["console"] = ConsoleAlertChannel()
+        if ch_cfg.get("log_file", {}).get("enabled", True):
+            self.channels["log_file"] = LogFileAlertChannel()
+
+        slack_cfg = ch_cfg.get("slack", {})
+        if slack_cfg.get("enabled") and slack_cfg.get("webhook_url"):
+            self.channels["slack"] = SlackAlertChannel(slack_cfg["webhook_url"])
+
+        tg_cfg = ch_cfg.get("telegram", {})
+        if tg_cfg.get("enabled") and tg_cfg.get("bot_token") and tg_cfg.get("chat_id"):
+            self.channels["telegram"] = TelegramAlertChannel(tg_cfg["bot_token"], tg_cfg["chat_id"])
+
+        email_cfg = ch_cfg.get("email", {})
+        if email_cfg.get("enabled"):
+            self.channels["email"] = EmailAlertChannel(email_cfg)
+
+        hook_cfg = ch_cfg.get("webhook", {})
+        if hook_cfg.get("enabled") and hook_cfg.get("url"):
+            self.channels["webhook"] = WebhookAlertChannel(hook_cfg["url"], hook_cfg.get("headers"))
+
+        syslog_cfg = ch_cfg.get("syslog", {})
+        if syslog_cfg.get("enabled"):
+            self.channels["syslog"] = SyslogAlertChannel(
+                syslog_cfg.get("host", "127.0.0.1"),
+                int(syslog_cfg.get("port", 514)),
+                syslog_cfg.get("protocol", "udp"),
+            )
+
+    def dispatch(
+        self, finding_data: Dict[str, Any], finding_id: Optional[int] = None
+    ) -> Dict[str, bool]:
+        sev_str = finding_data.get("severity", "INFO")
+        if Severity.rank(sev_str) < Severity.rank(self.min_sev):
+            return {}
+
+        path = finding_data.get("path", "")
+        now = time.time()
+        cooldown_key = f"{path}:{finding_data.get('change_type')}"
+        if cooldown_key in self.last_sent and (now - self.last_sent[cooldown_key]) < self.cooldown_seconds:
+            return {}
+
+        self.last_sent[cooldown_key] = now
+        results: Dict[str, bool] = {}
+        for ch_name, channel in self.channels.items():
+            try:
+                results[ch_name] = channel.send(finding_data)
+            except Exception:
+                results[ch_name] = False
+        return results
