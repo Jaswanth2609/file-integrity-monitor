@@ -38,12 +38,7 @@ classifiers = [
     "Topic :: System :: Monitoring"
 ]
 requires-python = ">=3.10"
-dependencies = [
-    "cryptography>=41.0.0",
-    "pyyaml>=6.0",
-    "requests>=2.28.0",
-    "watchdog>=3.0.0"
-]
+dependencies = []
 
 [project.optional-dependencies]
 dev = [
@@ -56,7 +51,7 @@ dev = [
 ]
 
 [project.scripts]
-fim = "fim.cli.commands:main_cli"
+fim = "main:main"
 
 [project.urls]
 Homepage = "https://github.com/Jaswanth2609/file-integrity-monitor"
@@ -64,15 +59,11 @@ Repository = "https://github.com/Jaswanth2609/file-integrity-monitor"
 Issues = "https://github.com/Jaswanth2609/file-integrity-monitor/issues"
 
 [tool.setuptools.packages.find]
-where = ["src"]
+where = ["."]
+include = ["fim*"]
 
-[tool.setuptools.package-data]
-fim = [
-    "web/*.html",
-    "web/*.css",
-    "web/*.js",
-    "data/yara/*.yar",
-]
+[tool.setuptools]
+py-modules = ["main"]
 
 [tool.setuptools.dynamic]
 version = {attr = "fim.__version__"}
