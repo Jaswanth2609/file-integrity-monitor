@@ -1,8 +1,8 @@
 # File Integrity Monitor (FIM)
 
 [![CI](https://github.com/Jaswanth2609/file-integrity-monitor/actions/workflows/ci.yml/badge.svg)](https://github.com/Jaswanth2609/file-integrity-monitor/actions/workflows/ci.yml)
-[![Python Version](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+**Version:** `3.0.0` · **Python:** 3.10+ · **License:** [MIT](LICENSE)
 
 A lightweight filesystem integrity monitoring and threat detection utility for Linux and macOS.
 It computes cryptographic baselines of target directories, detects unauthorized changes to file
@@ -12,6 +12,9 @@ records events in an append-only hash-chained audit ledger.
 
 > **Platforms:** Linux & macOS natively; Windows via WSL2 only (POSIX metadata/permission
 > semantics are required).
+>
+> **Dependencies:** Requires `cryptography`, `pyyaml`, `requests`, and `watchdog`
+> (`requirements.txt`). Optional: `yara-python` for native libyara scanning.
 
 ## Quick Start
 
@@ -52,7 +55,7 @@ Running `python3 main.py` (or `fim`) with no arguments opens the interactive ter
 | `fim db verify` | SQLite integrity check |
 | `fim menu` | Interactive terminal UI |
 
-Full CLI & HTTP API reference: [docs/API.md](docs/API.md) ·
+Full CLI & HTTP API reference (including exit codes `0 = Clean`, `1 = Changes Found`, `2 = Error`): [docs/API.md](docs/API.md) ·
 Key management & security model: [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) ·
 Detection engine details: [docs/DETECTION.md](docs/DETECTION.md)
 
@@ -121,8 +124,8 @@ sudo systemctl daemon-reload && sudo systemctl enable --now fim-scan.timer
 **Docker** — non-root image with root-owned, read-only `/app`, binding to loopback by default:
 
 ```bash
-docker build -t fim:v2.3.4 .
-docker run -d --network host -v /etc:/monitored/etc:ro --name fim-agent fim:v2.3.4
+docker build -t fim:v3.0.0 .
+docker run -d --network host -v /etc:/monitored/etc:ro --name fim-agent fim:v3.0.0
 ```
 
 To expose the API outside loopback, pass `serve --host 0.0.0.0 --port 8000 --allow-remote`
@@ -130,9 +133,12 @@ explicitly and terminate TLS at a reverse proxy. See [SECURITY.md](SECURITY.md).
 
 ## Security & Privacy
 
-- Baselines are signed with **Ed25519** (default) or HMAC-SHA256 using collision-free JSON
-  canonicalization. With Ed25519, keep the private key off-host so compromised nodes cannot forge
-  signatures.
+- **Ed25519 (default):** Monitored nodes hold only the public key. When the private key is kept
+  off-host, a compromised local root account cannot forge baseline signatures.
+- **HMAC-SHA256 (optional):** Detects unauthorized modification of baseline snapshots by
+  unprivileged attackers/processes without the secret key. It does **not** protect against a local
+  root attacker who can read the same host's key.
+- Baselines use collision-free JSON canonicalization (`{"v": 2, "records": [...]}`).
 - The audit ledger is an append-only SHA-256 hash chain with exportable external anchors
   (`fim audit anchor-export`) for WORM/remote verification.
 - **File contents are never transmitted across the network.**

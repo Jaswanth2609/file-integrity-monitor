@@ -27,3 +27,13 @@ To distinguish legitimate administrative updates from unauthorized modifications
 ## Threat Intelligence Enrichment in Watch Mode
 
 In `fim watch`, optional VirusTotal lookups run on a bounded background thread pool (`ThreadPoolExecutor(max_workers=2)`) so rate limits, retries, or network timeouts cannot stall the filesystem event worker.
+
+## MITRE ATT&CK Mappings
+
+| Technique | Where It Is Actually Emitted |
+|---|---|
+| `T1565` (Data Manipulation) | Modified or renamed files (`src/fim/core/rules.py`) |
+| `T1070` (Indicator Removal) | Deleted files (`src/fim/core/rules.py`) |
+| `T1222` (File & Directory Permissions Modification) | `PERMISSION_CHANGED` / `OWNER_CHANGED` (`src/fim/core/rules.py`) |
+| `T1036` (Masquerading) | Symlink swaps & TOCTOU redirection (`src/fim/core/comparator.py`) |
+| `T1505.003` (Web Shell) | YARA webshell signature matches (`src/fim/data/yara/default.yar`) |

@@ -23,6 +23,14 @@ Commands can be invoked with `fim <command>` (after `pip install -e .`) or `pyth
 | `fim serve [--host 127.0.0.1] [--port 8000] [--allow-remote]` | Start REST API and web dashboard |
 | `fim menu` | Launch interactive terminal UI |
 
+### Exit Codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Clean — no integrity violations detected (or command succeeded) |
+| `1` | Changes Found — one or more integrity violations detected |
+| `2` | Error — missing profile, invalid arguments, unreadable path, or verification/database failure |
+
 ## HTTP API
 
 Started by `fim serve`. Binds to loopback (`127.0.0.1`) by default unless `--allow-remote` (or `api.allow_remote: true`) is explicitly provided. Wildcard CORS (`*`) is refused on non-loopback interfaces.

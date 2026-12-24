@@ -235,6 +235,6 @@ class RuleEngine:
             return Severity.MEDIUM, "T1222", f"File owner/group changed: {mode_diff}"
 
         elif change_type == ChangeType.RENAMED:
-            return Severity.MEDIUM, "T1036", f"File was renamed / relocated: {path_str}"
+            return Severity.MEDIUM, "T1565", f"File was renamed / relocated: {path_str}"
 
         return Severity.INFO, "T1083", f"File integrity event on: {p.name}"

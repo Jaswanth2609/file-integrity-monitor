@@ -14,7 +14,7 @@ RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 FROM python:3.12-slim
 
 LABEL maintainer="Jaswanth <jaswanth@users.noreply.github.com>"
-LABEL version="2.3.4"
+LABEL version="3.0.0"
 LABEL description="File Integrity Monitor (FIM) with Ed25519 signing and Threat Intelligence"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
